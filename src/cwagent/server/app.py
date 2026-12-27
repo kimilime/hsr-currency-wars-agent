@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -320,14 +320,17 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
             raise _bad(e, 409) from None
 
     @app.post("/api/cloud/start")
-    def cloud_start() -> dict[str, Any]:
-        """以无头后台模式启动云·星穹铁道并自动从已登录大厅点进游戏。"""
+    def cloud_start(body: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        """启动云·星穹铁道(支持 headless=true 后台无头 / headless=false 可见窗口)并自动进游戏。"""
         from ..device.cloud import CLOUD
 
         cfg = store.load().cloud
+        headless = cfg.headless
+        if isinstance(body, dict) and isinstance(body.get("headless"), bool):
+            headless = body["headless"]
         try:
             return CLOUD.ensure_game_ready(
-                headless=cfg.headless,
+                headless=headless,
                 browser=cfg.browser,
                 port=cfg.port,
                 url=cfg.url,

@@ -569,7 +569,10 @@ class CloudManager:
                 return self.status(port=port, browser=browser)
 
             if state == "login":
-                raise RuntimeError("云·星穹铁道未登录,请先点「打开登录窗口」(或运行 cwagent cloud login)完成登录")
+                if not headless:
+                    log("云·星穹铁道未登录,已保留可见窗口等待登录")
+                    return self.status(port=port, browser=browser)
+                raise RuntimeError("云·星穹铁道未登录,请先取消勾选「后台无头运行」以可见窗口启动完成登录(或运行 cwagent cloud login)")
 
             if state == "signed_in_lobby" and auto_enter:
                 if time.monotonic() - last_enter_click >= 5.0:

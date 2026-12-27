@@ -326,6 +326,7 @@ function ExternalAgentFields() {
 }
 
 const CLOUD_PREVIEW_HIDDEN_KEY = 'cw-cloud-preview-hidden';
+const CLOUD_HEADLESS_KEY = 'cw-cloud-headless';
 
 function readPreviewHidden(): boolean {
   try {
@@ -338,6 +339,22 @@ function readPreviewHidden(): boolean {
 function writePreviewHidden(hidden: boolean): void {
   try {
     localStorage.setItem(CLOUD_PREVIEW_HIDDEN_KEY, hidden ? '1' : '0');
+  } catch {
+    // 忽略隐私模式等无法写 localStorage 的情况
+  }
+}
+
+function readCloudHeadless(): boolean {
+  try {
+    return localStorage.getItem(CLOUD_HEADLESS_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function writeCloudHeadless(headless: boolean): void {
+  try {
+    localStorage.setItem(CLOUD_HEADLESS_KEY, headless ? '1' : '0');
   } catch {
     // 忽略隐私模式等无法写 localStorage 的情况
   }
@@ -380,7 +397,7 @@ function CloudLiveView({
       {running ? (
         <img src={`/api/cloud/screenshot.jpg?t=${tick}`} alt="云·星穹铁道画面" />
       ) : (
-        <span className={styles.noShot}>云·星穹铁道未启动（右侧可打开登录窗口或后台进游戏）</span>
+        <span className={styles.noShot}>云·星穹铁道未启动（右侧可启动云游戏）</span>
       )}
     </figure>
   );
@@ -391,8 +408,6 @@ function StartForm({
   localAvailable,
   cloudAvailable,
   cloudStatus,
-  previewHidden,
-  onTogglePreview,
   onClientChange,
   onCloudChange,
   onChange,
@@ -400,13 +415,12 @@ function StartForm({
   localAvailable: boolean;
   cloudAvailable: boolean;
   cloudStatus: CloudStatus | null;
-  previewHidden: boolean;
-  onTogglePreview: () => void;
   onClientChange: (c: ClientKind) => void;
   onCloudChange: () => void;
   onChange: () => void;
 }) {
   const [client, setClient] = useState<ClientKind>(localAvailable ? 'local' : 'cloud');
+  const [cloudHeadless, setCloudHeadless] = useState<boolean>(readCloudHeadless);
   const [models, setModels] = useState<ModelProfile[]>([]);
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState(PROFILE_EFFORT);
@@ -497,11 +511,19 @@ function StartForm({
     save({ resume: v });
   };
 
-  const cloudAction = async (kind: 'login' | 'start' | 'stop') => {
+  const pickCloudHeadless = (v: boolean) => {
+    setCloudHeadless(v);
+    writeCloudHeadless(v);
+  };
+
+  const cloudAction = async (kind: 'start' | 'stop') => {
     setCloudBusy(kind);
     setError('');
     try {
-      await api(`/api/cloud/${kind}`, { method: 'POST' });
+      await api(`/api/cloud/${kind}`, {
+        method: 'POST',
+        ...(kind === 'start' ? { body: { headless: cloudHeadless } } : {}),
+      });
       onCloudChange();
     } catch (e) {
       setError(errorText(e));
@@ -558,17 +580,11 @@ function StartForm({
           <div className={styles.cloudMeta}>
             <span>云端状态：{cloudStateLabel}{cloudModeLabel ? ` · ${cloudModeLabel}` : ''}</span>
           </div>
+          <Checkbox label="后台无头运行" checked={cloudHeadless} onCheckedChange={(v) => pickCloudHeadless(v === true)} />
           <div className={styles.cloudActions}>
-            <Button variant="secondary" size="sm" loading={cloudBusy === 'login'} disabled={Boolean(cloudBusy)}
-              onClick={() => void cloudAction('login')}>
-              打开登录窗口
-            </Button>
             <Button variant="secondary" size="sm" loading={cloudBusy === 'start'} disabled={Boolean(cloudBusy)}
               onClick={() => void cloudAction('start')}>
-              后台进游戏
-            </Button>
-            <Button variant="secondary" size="sm" onClick={onTogglePreview}>
-              {previewHidden ? '展开画面' : '收起画面'}
+              启动云游戏
             </Button>
             {cloudStatus?.running && (
               <Button variant="secondary" size="sm" loading={cloudBusy === 'stop'} disabled={Boolean(cloudBusy)}
@@ -788,8 +804,6 @@ export default function PlayPage() {
                     localAvailable={localAvailable}
                     cloudAvailable={cloudAvailable}
                     cloudStatus={cloudStatus}
-                    previewHidden={previewHidden}
-                    onTogglePreview={togglePreview}
                     onClientChange={setSelectedClient}
                     onCloudChange={refreshCloud}
                     onChange={refresh}

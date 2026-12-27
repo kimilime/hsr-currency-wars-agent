@@ -283,3 +283,44 @@ def test_ensure_game_ready_dismisses_privacy_before_game_running(monkeypatch):
     assert step["enter_calls"] == 1
     assert any("隐私协议" in msg for msg in logs)
 
+
+def test_cloud_start_api_accepts_headless_option(tmp_path, monkeypatch):
+    """验证 /api/cloud/start 支持显式传入 headless=false(可见窗口)与空 body(沿用默认无头)。"""
+    from cwagent.device import cloud as cloud_mod
+
+    seen: list[bool] = []
+
+    def fake_ensure_game_ready(**kw):
+        seen.append(bool(kw["headless"]))
+        return {
+            "available": True,
+            "running": True,
+            "headless": bool(kw["headless"]),
+            "state": "game_running",
+            "port": kw.get("port", 19222),
+            "browser": "chrome",
+            "video_ready": True,
+        }
+
+    monkeypatch.setattr(cloud_mod.CLOUD, "ensure_game_ready", fake_ensure_game_ready)
+    app = create_app(
+        config_store=ConfigStore(tmp_path / "c.yaml"),
+        knowledge_path=tmp_path / "none.sqlite",
+        templates_dir=tmp_path / "tpl",
+        web_dist=tmp_path / "dist",
+        runs_dir=tmp_path / "runs",
+        memory_store=MemoryStore(tmp_path / "m.yaml", tmp_path / "m.sqlite"),
+        device_factory=None,
+        agents_file=tmp_path / "agents.json",
+        prefs_file=tmp_path / "prefs.json",
+    )
+    with TestClient(app) as client:
+        r1 = client.post("/api/cloud/start", json={"headless": False})
+        assert r1.status_code == 200 and r1.json()["headless"] is False
+        r2 = client.post("/api/cloud/start", json={"headless": True})
+        assert r2.status_code == 200 and r2.json()["headless"] is True
+        r3 = client.post("/api/cloud/start")
+        assert r3.status_code == 200 and r3.json()["headless"] is True
+    assert seen == [False, True, True]
+
+
