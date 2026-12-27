@@ -616,6 +616,8 @@ CLOUD = CloudManager()
 class CloudDevice:
     """实现 cwagent 的 Device 接口:通过 CDP 截图和发送键鼠操作后台无头云·星穹铁道。"""
 
+    is_cloud = True
+
     def __init__(
         self,
         *,

@@ -159,7 +159,7 @@ class AgentSettings(BaseModel):
     # 不含单独那一轮出战(2026-12-06 统计 6 局打到三位面的 127 个备战回合:非免费轮次均值 2.30、p90=4、p95=5、复杂首领备战 6 轮;
     # 留 2~3 轮余量给连合装备和 D 牌中途停下,同时仍能拦住卡死循环)
     max_tactical_calls_per_stage: int = Field(default=8, ge=1, le=20)
-    max_run_minutes: int = Field(default=120, ge=1)
+    max_run_minutes: int = Field(default=240, ge=1)
 
 
 class OcrSettings(BaseModel):

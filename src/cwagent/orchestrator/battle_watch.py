@@ -39,6 +39,13 @@ PROGRESS_EVERY = 2.0   # 读进度的间隔
 CHECK_EVERY = 8.0      # 整屏识别核对还在不在战斗
 GONE_SECONDS = 2.5     # 行动值条目连续这么久看不到就整屏核对一次
 RECHECK = 1.5          # 看不到行动值条目时,整屏核对之间至少隔这么久
+# 云游戏后台模式(CloudDevice)的降频间隔:战斗期间避免高频 CDP 截图与核显 OCR 满载烤机导致轻薄本降频
+CLOUD_POLL = 5.0
+CLOUD_AV_EVERY = 10.0
+CLOUD_PROGRESS_EVERY = 10.0
+CLOUD_CHECK_EVERY = 15.0
+CLOUD_RECHECK = 5.0
+CLOUD_AUTO_EVERY = 5.0
 OTHER_SECONDS = 20.0   # 整屏识别一直认不出是什么界面、行动值条目也不在:交回主循环
 MAX_SECONDS = 1800.0   # 一场战斗最长 30 分钟(维护者 2026-11-18 要求,原来 10 分钟)
 BANNER_GAP = 1.5       # 非阵亡横幅(敌方机制提示)的最小间隔
@@ -139,6 +146,13 @@ class BattleWatcher:
         self.saved = 0
         self.saved_miss = 0    # 颜色像横幅、文字没确认的存图数(核对为什么漏检用)
         self.saved_frames = 0  # 阵亡横幅那一刻的整张画面
+        low_power = bool(getattr(device, "is_cloud", False))
+        self.poll = CLOUD_POLL if low_power else POLL
+        self.av_every = CLOUD_AV_EVERY if low_power else AV_EVERY
+        self.progress_every = CLOUD_PROGRESS_EVERY if low_power else PROGRESS_EVERY
+        self.check_every = CLOUD_CHECK_EVERY if low_power else CHECK_EVERY
+        self.recheck = CLOUD_RECHECK if low_power else RECHECK
+        self.auto_every = CLOUD_AUTO_EVERY if low_power else AUTO_EVERY
 
     def _save(self, image: Image.Image, rows: tuple[int, int], label: str) -> None:
         if self.debug is None:
@@ -228,7 +242,7 @@ class BattleWatcher:
                         self._save(image, rows, "候选")   # 颜色像、文字不是:存小图,回头查是特效还是真横幅
             # 行动值、进度
             if now >= next_av or (pending_after and now >= pending_after[0]):
-                next_av = now + AV_EVERY
+                next_av = now + self.av_every
                 av = read_action_value(image, self.ocr)
                 if av is not None:
                     last_av = av
@@ -238,14 +252,14 @@ class BattleWatcher:
                         pending_after[1]["after"] = av
                         pending_after = None
             if now >= next_progress:
-                next_progress = now + PROGRESS_EVERY
+                next_progress = now + self.progress_every
                 progress = read_progress(self.ocr(image, PROGRESS_REGION))
                 if progress is not None:
                     rep.curve.append((None, progress))
                     rep.samples.append((round(rep.seconds, 1), None, progress))
             # 自动战斗没开就点开
             if now >= next_auto and not self.paused():
-                next_auto = now + AUTO_EVERY
+                next_auto = now + self.auto_every
                 if auto_off(image):
                     off_frames += 1
                     if off_frames >= 2 and rep.auto_clicks < AUTO_TRIES and now >= auto_retry:
@@ -260,7 +274,7 @@ class BattleWatcher:
             if has_marker(image):
                 marker_seen = now
             gone = now - marker_seen >= GONE_SECONDS
-            if (gone and now - last_check >= RECHECK) or now - last_check >= CHECK_EVERY:
+            if (gone and now - last_check >= self.recheck) or now - last_check >= self.check_every:
                 last_check = now
                 screen = self.classify(image)
                 if screen == "battle":
@@ -274,4 +288,4 @@ class BattleWatcher:
                 else:
                     rep.end = f"screen={screen}"
                     return rep
-            self.sleep(max(0.0, POLL - (self.clock() - now)))
+            self.sleep(max(0.0, self.poll - (self.clock() - now)))

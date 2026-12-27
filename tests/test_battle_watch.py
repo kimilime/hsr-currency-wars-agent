@@ -202,3 +202,43 @@ def test_watcher_does_not_double_count_long_or_occluded_death_banner(monkeypatch
                            log=lambda m: None, clock=clock, sleep=clock.sleep).run()
     assert [d["t"] for d in rep.deaths] == [1.0, 6.0, 10.0]
     assert "阵亡 3 次" in rep.text()
+
+
+def test_watcher_throttles_on_cloud_device(monkeypatch):
+    """云游戏设备(is_cloud=True)在战斗中自动降频(5s 轮询 / 10s OCR),避免轻薄本长时间满载降频。"""
+    clock = _Clock()
+    grabs = 0
+    ocr_calls = 0
+
+    class CloudStub:
+        is_cloud = True
+
+        def grab(self):
+            nonlocal grabs
+            grabs += 1
+            return type("F", (), {"image": clock.t})()
+
+    def fake_ocr(im, region=None):
+        nonlocal ocr_calls
+        ocr_calls += 1
+        return []
+
+    monkeypatch.setattr(bw, "banner_rows", lambda im: None)
+    monkeypatch.setattr(bw, "read_action_value", lambda im, ocr: (ocr(im), 100)[1])
+    monkeypatch.setattr(bw, "has_marker", lambda im: im < 60.0)
+    monkeypatch.setattr(bw, "read_progress", lambda boxes: None)
+    monkeypatch.setattr(bw, "auto_off", lambda im: False)
+
+    rep = bw.BattleWatcher(
+        CloudStub(),
+        fake_ocr,
+        classify=lambda t: "battle" if t < 60.0 else "battle_end",
+        log=lambda m: None,
+        clock=clock,
+        sleep=clock.sleep,
+    ).run()
+    assert rep.end == "screen=battle_end"
+    # 60 秒战斗在 5s 轮询下只需 ~13 次截图、~14 次 OCR(原来 0.25s 轮询会是 ~240 次截图、~90 次 OCR)
+    assert grabs <= 16
+    assert ocr_calls <= 18
+
