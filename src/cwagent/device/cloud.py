@@ -139,24 +139,64 @@ FOCUS_EVENT_LAYER_JS = """
 
 DISMISS_GAME_GUIDES_JS = """
 (() => {
-    let clicked = 0;
-    for (let i = 0; i < 6; i++) {
-        const btn = Array.from(document.querySelectorAll('.game-menu-setting-guide__step-btn')).find((el) => {
-            const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0;
-        });
-        if (!btn) break;
-        btn.click();
-        clicked += 1;
+    const isVisible = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const s = getComputedStyle(el);
+        return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
+    };
+    const docs = [document];
+    for (const f of document.querySelectorAll('iframe')) {
+        try {
+            if (f.contentDocument) docs.push(f.contentDocument);
+        } catch {}
     }
-    if ((document.body?.innerText || '').includes('用户协议和隐私政策提示')) {
-        const accept = Array.from(document.querySelectorAll('button, [role="button"], span, div')).find((el) => {
-            const r = el.getBoundingClientRect();
-            return (el.textContent || '').trim() === '接受' && r.width > 0 && r.height > 0 && el.children.length === 0;
-        });
-        if (accept) {
-            accept.click();
+    const acceptLabels = new Set(['接受', '同意', '同意并接受', '同意并继续', '我已阅读并同意']);
+    let clicked = 0;
+    for (const doc of docs) {
+        for (let i = 0; i < 6; i++) {
+            const btn = Array.from(doc.querySelectorAll('.game-menu-setting-guide__step-btn')).find(isVisible);
+            if (!btn) break;
+            btn.click();
             clicked += 1;
+        }
+        const bodyText = doc.body?.innerText || '';
+        const hasPrivacyPrompt =
+            bodyText.includes('用户协议和隐私政策提示') ||
+            bodyText.includes('用户协议和隐私政策') ||
+            bodyText.includes('隐私政策提示') ||
+            bodyText.includes('隐私协议') ||
+            (bodyText.includes('隐私') && bodyText.includes('协议'));
+        if (hasPrivacyPrompt) {
+            const inAgreementDialog = (el) => {
+                let cur = el.parentElement;
+                for (let depth = 0; cur && depth < 8; depth += 1, cur = cur.parentElement) {
+                    const t = cur.innerText || '';
+                    if (t.length > 0 && t.length < 4000 && (t.includes('隐私') || t.includes('用户协议'))) {
+                        return true;
+                    }
+                }
+                return bodyText.includes('用户协议和隐私政策提示');
+            };
+            const candidates = Array.from(doc.querySelectorAll('button, [role="button"], a, span, div')).filter((el) => {
+                if (!isVisible(el)) return false;
+                const txt = (el.textContent || '').trim();
+                if (!acceptLabels.has(txt)) return false;
+                if (!inAgreementDialog(el)) return false;
+                // 优先叶节点,避免误点外层整块容器;若是 button/[role=button] 且仅包裹文字节点也允许
+                if (el.children.length === 0) return true;
+                return el.matches('button, [role="button"]') && txt.length <= 12;
+            });
+            // 优先点具体的 button/[role="button"],否则点最内层叶节点
+            const target =
+                candidates.find((el) => el.matches('button, [role="button"]')) ||
+                candidates.find((el) => el.children.length === 0);
+            if (target) {
+                const clickable = target.closest('button, [role="button"]') || target;
+                clickable.click();
+                clicked += 1;
+            }
         }
     }
     return clicked;
@@ -499,7 +539,15 @@ class CloudManager:
         while time.monotonic() < deadline:
             with self._lock:
                 client = self._attach(port, url_hint="")
+                if auto_enter:
+                    dismissed = _eval_js(client, DISMISS_GAME_GUIDES_JS, timeout=5.0)
+                else:
+                    dismissed = 0
                 info = _eval_js(client, PAGE_STATE_JS, timeout=8.0)
+            if isinstance(dismissed, (int, float)) and dismissed > 0:
+                log(f"自动关闭云游戏引导/隐私协议弹窗({int(dismissed)} 处)…")
+                time.sleep(0.5)
+                continue
             if not isinstance(info, dict):
                 time.sleep(0.5)
                 continue
@@ -512,7 +560,12 @@ class CloudManager:
                 with self._lock:
                     client = self._attach(port, url_hint="")
                     self._configure_page(client, fixed_viewport=True)
-                    _eval_js(client, DISMISS_GAME_GUIDES_JS, timeout=5.0)
+                    clicked = _eval_js(client, DISMISS_GAME_GUIDES_JS, timeout=5.0)
+                if isinstance(clicked, (int, float)) and clicked > 0:
+                    time.sleep(0.6)
+                    with self._lock:
+                        client = self._attach(port, url_hint="")
+                        _eval_js(client, DISMISS_GAME_GUIDES_JS, timeout=5.0)
                 return self.status(port=port, browser=browser)
 
             if state == "login":
@@ -608,6 +661,10 @@ class CloudDevice:
             else:
                 client = self.manager.cdp(port=self.port)
                 self.manager._configure_page(client, fixed_viewport=True)
+                try:
+                    _eval_js(client, DISMISS_GAME_GUIDES_JS, timeout=3.0)
+                except Exception:  # noqa: BLE001
+                    pass
             self._ready = True
         return self.manager.cdp(port=self.port)
 

@@ -240,3 +240,46 @@ def test_cloud_api_and_prefs(tmp_path, monkeypatch):
         assert r.status_code == 200
         assert r.json()["client"] == "cloud"
         assert client.get("/api/play/prefs").json()["client"] == "cloud"
+
+
+def test_ensure_game_ready_dismisses_privacy_before_game_running(monkeypatch):
+    """验证 ensure_game_ready 在进入游戏前(如大厅/加载态)也会自动点击隐私协议/引导弹窗。"""
+    from cwagent.device import cloud as cloud_mod
+
+    mgr = cloud_mod.CloudManager()
+    monkeypatch.setattr(mgr, "launch", lambda **kw: {"running": True})
+    monkeypatch.setattr(mgr, "_configure_page", lambda client, *, fixed_viewport: None)
+    monkeypatch.setattr(mgr, "status", lambda **kw: {"running": True, "state": "game_running", "video_ready": True})
+    monkeypatch.setattr(cloud_mod.time, "sleep", lambda _: None)
+
+    step = {"dismiss_calls": 0, "enter_calls": 0, "state_calls": 0}
+
+    class _StubCdp:
+        def send(self, method: str, params: dict[str, Any] | None = None, *, timeout: float = 20.0) -> dict[str, Any]:
+            expr = (params or {}).get("expression", "")
+            if expr == cloud_mod.DISMISS_GAME_GUIDES_JS:
+                step["dismiss_calls"] += 1
+                # 第 1 次在进入游戏前命中隐私协议弹窗并返回 1
+                return {"result": {"value": 1 if step["dismiss_calls"] == 1 else 0}}
+            if expr == cloud_mod.CLICK_ENTER_JS:
+                step["enter_calls"] += 1
+                return {"result": {"value": True}}
+            if expr == cloud_mod.PAGE_STATE_JS:
+                step["state_calls"] += 1
+                if step["state_calls"] == 1:
+                    return {"result": {"value": {"state": "lobby", "videoReady": False}}}
+                if step["state_calls"] == 2:
+                    return {"result": {"value": {"state": "signed_in_lobby", "videoReady": False}}}
+                return {"result": {"value": {"state": "game_running", "videoReady": True}}}
+            return {"result": {"value": None}}
+
+    stub = _StubCdp()
+    monkeypatch.setattr(mgr, "_attach", lambda port, url_hint="": stub)
+
+    logs: list[str] = []
+    res = mgr.ensure_game_ready(auto_enter=True, timeout=10.0, log=logs.append)
+    assert res["state"] == "game_running"
+    assert step["dismiss_calls"] >= 3
+    assert step["enter_calls"] == 1
+    assert any("隐私协议" in msg for msg in logs)
+
