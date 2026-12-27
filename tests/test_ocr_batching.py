@@ -110,3 +110,48 @@ def test_real_engine_reads_a_shop_screen_exactly_like_rapidocr():
     assert np.allclose(a.scores, b.scores, atol=1e-4)
     # 回归检查:六十多块原来要推理 11 次,并批后只剩几次(按宽度分组);退回原样分批时这里会失败
     assert runs["plain"] >= 10 and runs["grouped"] * 2 <= runs["plain"]
+
+
+def test_bucketed_rec_uses_fixed_shapes_and_matches_real_engine():
+    """验证 _BucketedRec(DirectML 固定分桶)每次推理都是固定 (batch=8, width in 320/640/1280),且识别结果逐字一致。"""
+    from PIL import Image
+    from rapidocr import RapidOCR
+
+    image = Image.open("tests/fixtures/shop/names-3-2.jpg").convert("RGB")
+    plain, bucketed = RapidOCR(), RapidOCR()
+    ocr_mod._group_rec(bucketed, fixed_bucket=True)
+    assert isinstance(bucketed.text_rec, ocr_mod._BucketedRec)
+
+    seen_shapes: list[tuple[int, ...]] = []
+    orig_session = bucketed.text_rec._inner.session
+
+    class Recorded:
+        def __call__(self, batch):
+            seen_shapes.append(tuple(batch.shape))
+            return orig_session(batch)
+
+        def __getattr__(self, key):
+            return getattr(orig_session, key)
+
+    bucketed.text_rec._inner.session = Recorded()
+    a = plain(image, use_det=True, use_cls=False, use_rec=True)
+    b = bucketed(image, use_det=True, use_cls=False, use_rec=True)
+    assert len(a.txts) > 30
+    assert list(a.txts) == list(b.txts)
+    assert seen_shapes
+    assert all(s[0] == 8 and s[3] in (320, 640, 1280) for s in seen_shapes)
+
+
+def test_use_fixed_bucket_auto_routes_intel_and_respects_env(monkeypatch):
+    monkeypatch.delenv("CWAGENT_OCR_BUCKET", raising=False)
+    assert ocr_mod._use_fixed_bucket("Intel(R) Arc(TM) Graphics") is True
+    assert ocr_mod._use_fixed_bucket("NVIDIA GeForce RTX 5060 Ti") is False
+    assert ocr_mod._use_fixed_bucket("AMD Radeon RX 7800 XT") is False
+    assert ocr_mod._use_fixed_bucket(None) is False
+
+    monkeypatch.setenv("CWAGENT_OCR_BUCKET", "1")
+    assert ocr_mod._use_fixed_bucket("NVIDIA GeForce RTX 5060 Ti") is True
+    monkeypatch.setenv("CWAGENT_OCR_BUCKET", "0")
+    assert ocr_mod._use_fixed_bucket("Intel(R) Arc(TM) Graphics") is False
+
+

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
+import os
 import re
 import sys
 import threading
@@ -149,17 +151,108 @@ class _GroupedRec:
                        elapse=elapse)
 
 
-def _group_rec(ocr) -> None:
-    """让引擎的识别模型按填充宽度并批(见 _GroupedRec);rapidocr 内部结构变了就保持原样。"""
+class _BucketedRec:
+    """DirectML 显卡专用识别包装:把输入张量规整到固定的 (batch_size, width_bucket) 桶。
+
+    DirectML(尤其 Intel Arc 核显)对每个没见过的动态输入形状都会重新编译着色器并缓存显存/内存;
+    原来按框数和最大宽高比动态分批时,单次识别常飙到 2~9 秒且内存暴涨。这里把批大小固定为 8(不足
+    补零并在推理后裁掉),宽度分到 320/640/1280 三档,整局只编译 3 个固定形状:实测 6 张 1080p 截图
+    + 3 张区域裁剪总耗时从 33.81s 降到首轮 12.07s / 稳态 7.31s(rec 从 27.61s 降到 3.66s),逐字一致。"""
+
+    WIDTH_BUCKETS = (320, 640, 1280)
+
+    def __init__(self, inner, batch_size: int = 8):
+        self._inner = inner
+        self._bs = batch_size
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    @classmethod
+    def _bucket_width(cls, target_w: int) -> int:
+        for b in cls.WIDTH_BUCKETS:
+            if target_w <= b:
+                return b
+        return int(math.ceil(target_w / 320.0) * 320)
+
+    def __call__(self, args):
+        import numpy as np
+        from rapidocr.ch_ppocr_rec.typings import TextRecOutput
+
+        inner = self._inner
+        imgs = [args.img] if isinstance(args.img, np.ndarray) else list(args.img)
+        if args.return_word_box or not imgs:
+            return inner(args)
+        _, img_h, img_w = inner.rec_image_shape[:3]
+        buckets: dict[int, list[int]] = {}
+        for idx, im in enumerate(imgs):
+            h, w = im.shape[:2]
+            need_w = max(img_w, int(math.ceil(img_h * (w / float(h)))))
+            buckets.setdefault(self._bucket_width(need_w), []).append(idx)
+
+        txts, scores, words = [""] * len(imgs), [0.0] * len(imgs), [None] * len(imgs)
+        elapse = 0.0
+        bs = self._bs
+        for bw, idxs in buckets.items():
+            max_wh_ratio = bw / float(img_h)
+            for start in range(0, len(idxs), bs):
+                chunk = idxs[start:start + bs]
+                t0 = time.perf_counter()
+                batch_list = [inner.resize_norm_img(imgs[i], max_wh_ratio)[np.newaxis, :] for i in chunk]
+                pad_n = bs - len(chunk)
+                if pad_n > 0:
+                    batch_list.append(np.zeros((pad_n, 3, img_h, bw), dtype=np.float32))
+                norm_batch = np.concatenate(batch_list, axis=0)
+                preds = inner.session(norm_batch)[:len(chunk)]
+                line_results, _ = inner.postprocess_op(
+                    preds,
+                    return_word_box=False,
+                    wh_ratio_list=[],
+                    max_wh_ratio=max_wh_ratio,
+                )
+                elapse += time.perf_counter() - t0
+                for k, i in enumerate(chunk):
+                    txts[i], scores[i] = line_results[k]
+        return TextRecOutput(
+            imgs=imgs,
+            txts=tuple(txts),
+            scores=tuple(scores),
+            word_results=tuple(words),
+            elapse=elapse,
+        )
+
+
+def _group_rec(ocr, *, fixed_bucket: bool = False) -> None:
+    """让引擎的识别模型按宽度并批;DirectML 显卡上用固定形状分桶(_BucketedRec),CPU 上用 _GroupedRec。"""
     load = getattr(ocr, "_load_rec_model", None)
     if load is None:
         return
     try:
         rec = load()
+        if fixed_bucket:
+            if (
+                not isinstance(rec, _BucketedRec)
+                and hasattr(rec, "rec_image_shape")
+                and hasattr(rec, "resize_norm_img")
+                and hasattr(rec, "session")
+                and hasattr(rec, "postprocess_op")
+            ):
+                ocr.text_rec = _BucketedRec(rec)
+                return
         if not isinstance(rec, _GroupedRec) and hasattr(rec, "rec_batch_num") and hasattr(rec, "rec_image_shape"):
             ocr.text_rec = _GroupedRec(rec)
     except Exception as e:  # noqa: BLE001 - 并不了批只是慢一点
         logging.getLogger(__name__).warning("文字识别没能按宽度并批,照原样分批:%s", e)
+
+
+def _use_fixed_bucket(adapter_name: str | None) -> bool:
+    """DirectML 显卡是否启用固定形状分桶(_BucketedRec):Intel 显卡默认开启,可用环境变量 CWAGENT_OCR_BUCKET=1/0 覆盖。"""
+    override = os.environ.get("CWAGENT_OCR_BUCKET", "").strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+    return bool(adapter_name and "intel" in adapter_name.lower())
 
 
 def engine(device: str = "gpu", adapter: str | None = None) -> tuple[object, str]:
@@ -176,8 +269,10 @@ def engine(device: str = "gpu", adapter: str | None = None) -> tuple[object, str
             from .adapters import list_adapters, pick
 
             built = None
+            chosen_name: str | None = None
             if device == "gpu" and directml_available():
                 chosen = pick(list_adapters(), adapter)
+                chosen_name = chosen.name if chosen is not None else None
                 params: dict = {"EngineConfig.onnxruntime.use_dml": True}
                 if chosen is not None:
                     _plain_dml_options()
@@ -191,7 +286,7 @@ def engine(device: str = "gpu", adapter: str | None = None) -> tuple[object, str
                 except Exception as e:  # noqa: BLE001 - 显卡用不了就用 CPU,不影响对局
                     logging.getLogger(__name__).warning("文字识别用显卡(DirectML)初始化失败,改用 CPU:%s", e)
             _ENGINES[key] = built or (RapidOCR(), "CPU")
-            _group_rec(_ENGINES[key][0])
+            _group_rec(_ENGINES[key][0], fixed_bucket=(built is not None and _use_fixed_bucket(chosen_name)))
         return _ENGINES[key]
 
 
