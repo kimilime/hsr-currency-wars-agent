@@ -16,20 +16,39 @@ const PENDING_MS = 500;
 /** 决策结束后程序还要执行操作,这一步才写进记录:这段时间里仍显示这一步(最多这么久) */
 const EXECUTE_MS = 60000;
 
-/** 一局的逐步回看:左边截图(进行中的一局可切到实时画面)和步骤列表,右边这一步的判断。占满外层 .frame 的高度。
+/** 一局的逐步回看:左边截图(进行中的一局可切到实时画面,也可收起画面仅看步骤与判断)和步骤列表,右边这一步的判断。占满外层 .frame 的高度。
  *  进行中的一局,模型还没答完时这一步就出现在列表末尾,右边实时显示它的思考和判断。 */
-export function RunViewer({ run, liveAvailable }: { run: RunSummary; liveAvailable: boolean }) {
+export function RunViewer({
+  run,
+  liveAvailable,
+  cloudLive = false,
+  stageHidden = false,
+  onToggleStageHidden,
+}: {
+  run: RunSummary;
+  liveAvailable: boolean;
+  cloudLive?: boolean;
+  stageHidden?: boolean;
+  onToggleStageHidden?: () => void;
+}) {
   const [steps, setSteps] = useState<StepRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [cursor, setCursor] = useState(0);
   const [follow, setFollow] = useState(true);
   const [filter, setFilter] = useState('all');
   const [view, setView] = useState<'live' | 'shot'>(run.live ? 'live' : 'shot');
+  const [cloudTick, setCloudTick] = useState(0);
   const [pending, setPending] = useState<Deciding | null>(null);
   const lastStep = useRef(0);
   const current = useRef<Deciding | null>(null);   // 最近一次读到的决策中的那一步(轮询回调里用)
   const listRef = useRef<HTMLDivElement>(null);
   const live = run.live;
+
+  useEffect(() => {
+    if (!cloudLive || stageHidden || view !== 'live') return;
+    const t = window.setInterval(() => setCloudTick((n) => n + 1), 1500);
+    return () => window.clearInterval(t);
+  }, [cloudLive, stageHidden, view]);
 
   // 切换对局:整局读一遍
   useEffect(() => {
@@ -127,7 +146,7 @@ export function RunViewer({ run, liveAvailable }: { run: RunSummary; liveAvailab
     setFollow(next === total - 1);
     setView('shot');
   };
-  const canLive = liveAvailable && live;
+  const canLive = live && (liveAvailable || cloudLive);
   const showLive = canLive && view === 'live';
   const atPending = deciding !== null && cursor >= steps.length;
   const step = atPending ? undefined : steps[Math.min(cursor, steps.length - 1)];
@@ -140,17 +159,42 @@ export function RunViewer({ run, liveAvailable }: { run: RunSummary; liveAvailab
   }, [steps, cursor]);
   const pendingShot = deciding?.data.vision?.[0] ?? deciding?.data.shot;
 
+  const renderLive = () =>
+    cloudLive && !liveAvailable ? (
+      <figure className={styles.shot}>
+        <img src={`/api/cloud/screenshot.jpg?t=${cloudTick}`} alt="云·星穹铁道实时画面" />
+      </figure>
+    ) : (
+      <LiveView />
+    );
+
   return (
     <div className={styles.viewer}>
       <section className={styles.stage} aria-label="截图">
         {showLive && !step && !deciding ? (
-          <LiveView />
+          stageHidden ? (
+            <div className={styles.cloudCollapsed}>
+              <span>游戏画面已收起（后台运行中）</span>
+              {onToggleStageHidden && (
+                <Button variant="secondary" size="sm" onClick={onToggleStageHidden}>展开画面</Button>
+              )}
+            </div>
+          ) : (
+            renderLive()
+          )
         ) : loading && !steps.length ? (
           <Skeleton className={styles.shotSkeleton} />
         ) : step || deciding ? (
           <>
-            {showLive ? (
-              <LiveView />
+            {stageHidden ? (
+              <div className={styles.cloudCollapsed}>
+                <span>游戏画面已收起（仅显示步骤与模型判断）</span>
+                {onToggleStageHidden && (
+                  <Button variant="secondary" size="sm" onClick={onToggleStageHidden}>展开画面</Button>
+                )}
+              </div>
+            ) : showLive ? (
+              renderLive()
             ) : step ? (
               <ShotView runId={run.id} step={step} />
             ) : (
@@ -163,9 +207,14 @@ export function RunViewer({ run, liveAvailable }: { run: RunSummary; liveAvailab
               </figure>
             )}
             <div className={styles.stepbar}>
-              {canLive && (
+              {canLive && !stageHidden && (
                 <SegmentedControl label="画面" value={view} onValueChange={(v) => setView(v as 'live' | 'shot')}
                   options={[{ value: 'live', label: '实时' }, { value: 'shot', label: '截图' }]} />
+              )}
+              {onToggleStageHidden && (
+                <Button variant="secondary" size="sm" onClick={onToggleStageHidden}>
+                  {stageHidden ? '展开画面' : '收起画面'}
+                </Button>
               )}
               <Button variant="ghost" size="sm" aria-label="上一步" onClick={() => go(cursor - 1)} disabled={cursor === 0}>
                 <ChevronLeft size={16} strokeWidth={1.75} aria-hidden="true" />

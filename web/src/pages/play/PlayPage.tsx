@@ -325,19 +325,58 @@ function ExternalAgentFields() {
   );
 }
 
-/** 无头云游戏实时预览(轮询 /api/cloud/screenshot.jpg) */
-function CloudLiveView({ cloud }: { cloud: CloudStatus | null }) {
+const CLOUD_PREVIEW_HIDDEN_KEY = 'cw-cloud-preview-hidden';
+
+function readPreviewHidden(): boolean {
+  try {
+    return localStorage.getItem(CLOUD_PREVIEW_HIDDEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePreviewHidden(hidden: boolean): void {
+  try {
+    localStorage.setItem(CLOUD_PREVIEW_HIDDEN_KEY, hidden ? '1' : '0');
+  } catch {
+    // 忽略隐私模式等无法写 localStorage 的情况
+  }
+}
+
+/** 无头云游戏实时预览(轮询 /api/cloud/screenshot.jpg;支持一键收起,收起后停止轮询且不显示游戏画面) */
+function CloudLiveView({
+  cloud,
+  collapsed,
+  onToggleCollapse,
+}: {
+  cloud: CloudStatus | null;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+}) {
   const [tick, setTick] = useState(0);
   const running = Boolean(cloud?.running);
 
   useEffect(() => {
-    if (!running) return;
+    if (!running || collapsed) return;
     const t = window.setInterval(() => setTick((n) => n + 1), 1500);
     return () => window.clearInterval(t);
-  }, [running]);
+  }, [running, collapsed]);
+
+  if (collapsed) {
+    const label = CLOUD_STATE_LABELS[cloud?.state ?? 'stopped'] ?? cloud?.state ?? '未启动';
+    return (
+      <div className={styles.cloudCollapsed}>
+        <span>无头画面已收起（云端状态：{label}）</span>
+        <Button variant="secondary" size="sm" onClick={onToggleCollapse}>展开画面</Button>
+      </div>
+    );
+  }
 
   return (
     <figure className={styles.shot}>
+      <div className={styles.cloudShotBar}>
+        <Button variant="secondary" size="sm" onClick={onToggleCollapse}>收起画面</Button>
+      </div>
       {running ? (
         <img src={`/api/cloud/screenshot.jpg?t=${tick}`} alt="云·星穹铁道画面" />
       ) : (
@@ -352,6 +391,8 @@ function StartForm({
   localAvailable,
   cloudAvailable,
   cloudStatus,
+  previewHidden,
+  onTogglePreview,
   onClientChange,
   onCloudChange,
   onChange,
@@ -359,6 +400,8 @@ function StartForm({
   localAvailable: boolean;
   cloudAvailable: boolean;
   cloudStatus: CloudStatus | null;
+  previewHidden: boolean;
+  onTogglePreview: () => void;
   onClientChange: (c: ClientKind) => void;
   onCloudChange: () => void;
   onChange: () => void;
@@ -524,6 +567,9 @@ function StartForm({
               onClick={() => void cloudAction('start')}>
               后台进游戏
             </Button>
+            <Button variant="secondary" size="sm" onClick={onTogglePreview}>
+              {previewHidden ? '展开画面' : '收起画面'}
+            </Button>
             {cloudStatus?.running && (
               <Button variant="secondary" size="sm" loading={cloudBusy === 'stop'} disabled={Boolean(cloudBusy)}
                 onClick={() => void cloudAction('stop')}>
@@ -652,7 +698,16 @@ export default function PlayPage() {
   const [liveAvailable, setLiveAvailable] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
   const [selectedClient, setSelectedClient] = useState<ClientKind>('local');
+  const [previewHidden, setPreviewHidden] = useState<boolean>(readPreviewHidden);
   const wasRunning = useRef(false);
+
+  const togglePreview = useCallback(() => {
+    setPreviewHidden((prev) => {
+      const next = !prev;
+      writePreviewHidden(next);
+      return next;
+    });
+  }, []);
 
   const refreshCloud = useCallback(() => {
     api<CloudStatus>('/api/cloud/status').then(setCloudStatus).catch(() => {});
@@ -703,14 +758,21 @@ export default function PlayPage() {
         <Skeleton className={styles.skeleton} />
       ) : current ? (
         <div className={styles.frame}>
-          <RunViewer key={current.id} run={current} liveAvailable={liveAvailable && status?.client !== 'cloud'} />
+          <RunViewer
+            key={current.id}
+            run={current}
+            liveAvailable={liveAvailable && status?.client !== 'cloud'}
+            cloudLive={status?.client === 'cloud' && Boolean(cloudStatus?.running)}
+            stageHidden={previewHidden}
+            onToggleStageHidden={togglePreview}
+          />
         </div>
       ) : (
         <div className={styles.frame}>
           <div className={styles.idle}>
             <section className={styles.idleStage} aria-label="游戏画面">
               {selectedClient === 'cloud' ? (
-                <CloudLiveView cloud={cloudStatus} />
+                <CloudLiveView cloud={cloudStatus} collapsed={previewHidden} onToggleCollapse={togglePreview} />
               ) : liveAvailable ? (
                 <LiveView />
               ) : (
@@ -726,6 +788,8 @@ export default function PlayPage() {
                     localAvailable={localAvailable}
                     cloudAvailable={cloudAvailable}
                     cloudStatus={cloudStatus}
+                    previewHidden={previewHidden}
+                    onTogglePreview={togglePreview}
                     onClientChange={setSelectedClient}
                     onCloudChange={refreshCloud}
                     onChange={refresh}
