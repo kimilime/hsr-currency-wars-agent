@@ -256,9 +256,23 @@ export const CONFIDENCE: Record<Memory['confidence'], string> = { high: '已核�
 
 /** 预约停止的时机,和后端 orchestrator/stop_plan.py 一致 */
 export type StopMode = 'prepare' | 'battle' | 'plane';
+export type ClientKind = 'local' | 'cloud';
+
+export interface CloudStatus {
+  available: boolean;
+  running: boolean;
+  headless: boolean | null;
+  state: 'stopped' | 'loading' | 'login' | 'lobby' | 'signed_in_lobby' | 'select_queue' | 'in_queue' | 'game_loading' | 'game_running' | string;
+  port: number;
+  browser: string | null;
+  video_ready: boolean;
+  href?: string | null;
+}
 
 export interface PlayStatus {
   available: boolean;
+  cloud_available?: boolean;
+  client?: ClientKind;
   running: boolean;
   hotkey: string | null;
   stopping: boolean;

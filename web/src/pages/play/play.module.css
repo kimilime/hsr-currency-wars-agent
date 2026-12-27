@@ -24,6 +24,9 @@
 .side > * { min-width: 0; }
 .form { gap: 16px; }
 .startButton { width: 100%; }
+.cloudBox { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--surface-muted); }
+.cloudMeta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-xs); color: var(--text-secondary); }
+.cloudActions { display: flex; flex-wrap: wrap; gap: 8px; }
 .mcp { display: flex; align-items: center; gap: 8px; min-height: var(--control-height-md); font-size: var(--text-sm); }
 .mcpLabel { flex: none; color: var(--text-secondary); }
 .mcpValue { flex: 1; min-width: 0; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: var(--text-xs); color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

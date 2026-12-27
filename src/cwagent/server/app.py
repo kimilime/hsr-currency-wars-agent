@@ -97,6 +97,7 @@ class PlayIn(BaseModel):
     guide: str | None = Field(None, max_length=200)   # 按这篇攻略打(id);不填由模型自己查
     record: bool = False   # 每局录像,存在对局目录的 video.mp4
     resume: bool | None = None   # 有未完成的对局时继续它;False 先放弃并结算再开新局;不填用设置里的
+    client: Literal["local", "cloud"] = "local"
 
 
 class StartPrefsIn(BaseModel):
@@ -108,6 +109,7 @@ class StartPrefsIn(BaseModel):
     guide: str | None = Field(None, max_length=200)   # 空字符串表示不指定
     record: bool | None = None
     resume: bool | None = None
+    client: Literal["local", "cloud"] | None = None
 
 
 class ExternalAgentIn(BaseModel):
@@ -293,9 +295,65 @@ def create_app(*, config_store: ConfigStore | None = None, knowledge_path: Path 
         try:
             return player.start(model=body.model, effort=body.effort, difficulty=body.difficulty,
                                 max_steps=body.max_steps, rounds=body.rounds, guide=body.guide, record=body.record,
-                                resume=body.resume)
+                                resume=body.resume, client=body.client)
         except (RuntimeError, ConfigError) as e:
             raise _bad(e, 409) from None
+
+    # ------------------------------------------------------------ 云·星穹铁道(无头浏览器 + CDP)
+
+    @app.get("/api/cloud/status")
+    def cloud_status() -> dict[str, Any]:
+        from ..device.cloud import CLOUD
+
+        cfg = store.load().cloud
+        return CLOUD.status(port=cfg.port, browser=cfg.browser)
+
+    @app.post("/api/cloud/login")
+    def cloud_login() -> dict[str, Any]:
+        """以可见窗口启动云·星穹铁道,供用户登录(登录态持久保存在 data/cloud_profile)。"""
+        from ..device.cloud import CLOUD
+
+        cfg = store.load().cloud
+        try:
+            return CLOUD.launch(headless=False, browser=cfg.browser, port=cfg.port, url=cfg.url)
+        except Exception as e:  # noqa: BLE001
+            raise _bad(e, 409) from None
+
+    @app.post("/api/cloud/start")
+    def cloud_start() -> dict[str, Any]:
+        """以无头后台模式启动云·星穹铁道并自动从已登录大厅点进游戏。"""
+        from ..device.cloud import CLOUD
+
+        cfg = store.load().cloud
+        try:
+            return CLOUD.ensure_game_ready(
+                headless=cfg.headless,
+                browser=cfg.browser,
+                port=cfg.port,
+                url=cfg.url,
+                auto_enter=True,
+                timeout=120.0,
+            )
+        except Exception as e:  # noqa: BLE001
+            raise _bad(e, 409) from None
+
+    @app.post("/api/cloud/stop")
+    def cloud_stop() -> dict[str, Any]:
+        from ..device.cloud import CLOUD
+
+        cfg = store.load().cloud
+        return CLOUD.stop(port=cfg.port)
+
+    @app.get("/api/cloud/screenshot.jpg")
+    def cloud_screenshot() -> Response:
+        from ..device.cloud import CLOUD
+
+        cfg = store.load().cloud
+        try:
+            data = CLOUD.screenshot_bytes(port=cfg.port, fmt="jpeg", quality=78)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, str(e)) from None
+        return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/play/prefs")
     def play_prefs() -> dict[str, Any]:

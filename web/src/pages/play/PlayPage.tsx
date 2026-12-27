@@ -11,8 +11,8 @@ import { Select } from '@/components/arc/select/select';
 import { Skeleton } from '@/components/arc/skeleton/skeleton';
 import {
   api, EFFORTS, effortName, enc, errorText, EXTERNAL_AGENT,
-  type ExternalAgent, type GuideOption, type ModelProfile, type PiConfig, type PiModelOption,
-  type PlayStatus, type RunSummary, type StopMode,
+  type ClientKind, type CloudStatus, type ExternalAgent, type GuideOption, type ModelProfile,
+  type PiConfig, type PiModelOption, type PlayStatus, type RunSummary, type StopMode,
 } from '@/lib/api';
 import page from '@/lib/page.module.css';
 import { useToast } from '@/lib/toast';
@@ -33,10 +33,31 @@ const PICK_RANK = 'rank';
 const DIFFICULTY_MODES = [{ value: HIGHEST, label: '最高职级' }, { value: PICK_RANK, label: '指定职级' }];
 const RANK = /^A[0-8]-\d{1,2}$/i;
 
-/** 开局表单上次改过的值,存在后端:刷新、换浏览器、打完一局后照旧,外部 agent 用 start_run 开局时也按其中的录像和攻略;
+/** 开局表单上次改过的值,存在后端:刷新、换浏览器、打完一局后照旧,外部 agent 用 start_run 开局时也按其中的录像、攻略和客户端;
  *  只记用户改过的项,没改的跟着配置走 */
 const PREFS = '/api/play/prefs';
-type StartPrefs = { model?: string; effort?: string; difficulty?: string; rounds?: number; guide?: string; record?: boolean; resume?: boolean };
+type StartPrefs = {
+  model?: string;
+  effort?: string;
+  difficulty?: string;
+  rounds?: number;
+  guide?: string;
+  record?: boolean;
+  resume?: boolean;
+  client?: ClientKind;
+};
+
+const CLOUD_STATE_LABELS: Record<string, string> = {
+  stopped: '未启动',
+  loading: '加载中',
+  login: '等待登录',
+  lobby: '云游戏大厅',
+  signed_in_lobby: '已登录（大厅）',
+  select_queue: '选择队列',
+  in_queue: '排队中',
+  game_loading: '进入游戏中',
+  game_running: '游戏中',
+};
 
 /** 以前存在浏览器里的开局选项:后端还没有时搬过去 */
 const LEGACY_KEY = 'cw-start';
@@ -304,8 +325,45 @@ function ExternalAgentFields() {
   );
 }
 
+/** 无头云游戏实时预览(轮询 /api/cloud/screenshot.jpg) */
+function CloudLiveView({ cloud }: { cloud: CloudStatus | null }) {
+  const [tick, setTick] = useState(0);
+  const running = Boolean(cloud?.running);
+
+  useEffect(() => {
+    if (!running) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 1500);
+    return () => window.clearInterval(t);
+  }, [running]);
+
+  return (
+    <figure className={styles.shot}>
+      {running ? (
+        <img src={`/api/cloud/screenshot.jpg?t=${tick}`} alt="云·星穹铁道画面" />
+      ) : (
+        <span className={styles.noShot}>云·星穹铁道未启动（右侧可打开登录窗口或后台进游戏）</span>
+      )}
+    </figure>
+  );
+}
+
 /** 开局表单(右栏) */
-function StartForm({ onChange }: { onChange: () => void }) {
+function StartForm({
+  localAvailable,
+  cloudAvailable,
+  cloudStatus,
+  onClientChange,
+  onCloudChange,
+  onChange,
+}: {
+  localAvailable: boolean;
+  cloudAvailable: boolean;
+  cloudStatus: CloudStatus | null;
+  onClientChange: (c: ClientKind) => void;
+  onCloudChange: () => void;
+  onChange: () => void;
+}) {
+  const [client, setClient] = useState<ClientKind>(localAvailable ? 'local' : 'cloud');
   const [models, setModels] = useState<ModelProfile[]>([]);
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState(PROFILE_EFFORT);
@@ -317,6 +375,7 @@ function StartForm({ onChange }: { onChange: () => void }) {
   const [record, setRecord] = useState(false);
   const [resume, setResume] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState('');
   const [error, setError] = useState('');
   const [saveError, setSaveError] = useState('');
 
@@ -325,6 +384,14 @@ function StartForm({ onChange }: { onChange: () => void }) {
     Promise.all([api<ModelProfile[]>('/api/models'), api<{ roles: Record<string, string | null>; agent: { difficulty: string; resume?: boolean } }>('/api/config'), prefs])
       .then(([ms, cfg, saved]) => {
         setModels(ms);
+        const savedClient: ClientKind =
+          saved.client === 'cloud' && cloudAvailable
+            ? 'cloud'
+            : localAvailable
+              ? 'local'
+              : 'cloud';
+        setClient(savedClient);
+        onClientChange(savedClient);
         // 存下的值不再有效(档案删了、档位改了)就用配置里的默认
         const names = [...ms.map((m) => m.name), EXTERNAL_AGENT];
         const efforts: string[] = [PROFILE_EFFORT, ...EFFORTS.map((e) => e.value)];
@@ -345,10 +412,16 @@ function StartForm({ onChange }: { onChange: () => void }) {
         setGuide(saved && gs.some((g) => g.id === saved) ? saved : '');
       })
       .catch(() => {});
-  }, []);
+  }, [cloudAvailable, localAvailable, onClientChange]);
 
   const save = (patch: StartPrefs) => {
     savePrefs(patch).then(() => setSaveError(''), (e) => setSaveError(errorText(e)));
+  };
+  const pickClient = (v: string) => {
+    const next: ClientKind = v === 'cloud' ? 'cloud' : 'local';
+    setClient(next);
+    onClientChange(next);
+    save({ client: next });
   };
   const pickModel = (v: string) => {
     setModel(v);
@@ -381,6 +454,19 @@ function StartForm({ onChange }: { onChange: () => void }) {
     save({ resume: v });
   };
 
+  const cloudAction = async (kind: 'login' | 'start' | 'stop') => {
+    setCloudBusy(kind);
+    setError('');
+    try {
+      await api(`/api/cloud/${kind}`, { method: 'POST' });
+      onCloudChange();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setCloudBusy('');
+    }
+  };
+
   const highest = difficulty.trim() === HIGHEST || difficulty.trim() === 'highest';
   const rankError = !highest && difficulty.trim() && !RANK.test(difficulty.trim()) ? '写成 A8-1 这样' : undefined;
   const profileEffort = effortName(models.find((m) => m.name === model)?.reasoning_effort);
@@ -391,7 +477,19 @@ function StartForm({ onChange }: { onChange: () => void }) {
     setError('');
     try {
       const override = model !== EXTERNAL_AGENT && effort !== PROFILE_EFFORT ? effort : null;
-      await api('/api/play/start', { method: 'POST', body: { model: model || null, effort: override, difficulty: difficulty.trim() || null, rounds, guide: guide || null, record, resume } });
+      await api('/api/play/start', {
+        method: 'POST',
+        body: {
+          model: model || null,
+          effort: override,
+          difficulty: difficulty.trim() || null,
+          rounds,
+          guide: guide || null,
+          record: client === 'cloud' ? false : record,
+          resume,
+          client,
+        },
+      });
       onChange();
     } catch (e) {
       setError(errorText(e));
@@ -400,8 +498,41 @@ function StartForm({ onChange }: { onChange: () => void }) {
     }
   };
 
+  const clientOptions = [
+    ...(localAvailable ? [{ value: 'local', label: '本地 PC 客户端' }] : []),
+    ...(cloudAvailable ? [{ value: 'cloud', label: '云·星穹铁道（后台 CDP）' }] : []),
+  ];
+  const cloudStateLabel = CLOUD_STATE_LABELS[cloudStatus?.state ?? 'stopped'] ?? cloudStatus?.state ?? '未启动';
+  const cloudModeLabel = cloudStatus?.running ? (cloudStatus.headless ? '后台无头' : '可见窗口') : '';
+
   return (
     <div className={`${page.fields} ${styles.form}`}>
+      {clientOptions.length > 1 && (
+        <Select label="客户端" options={clientOptions} value={client} onValueChange={pickClient} />
+      )}
+      {client === 'cloud' && (
+        <div className={styles.cloudBox}>
+          <div className={styles.cloudMeta}>
+            <span>云端状态：{cloudStateLabel}{cloudModeLabel ? ` · ${cloudModeLabel}` : ''}</span>
+          </div>
+          <div className={styles.cloudActions}>
+            <Button variant="secondary" size="sm" loading={cloudBusy === 'login'} disabled={Boolean(cloudBusy)}
+              onClick={() => void cloudAction('login')}>
+              打开登录窗口
+            </Button>
+            <Button variant="secondary" size="sm" loading={cloudBusy === 'start'} disabled={Boolean(cloudBusy)}
+              onClick={() => void cloudAction('start')}>
+              后台进游戏
+            </Button>
+            {cloudStatus?.running && (
+              <Button variant="secondary" size="sm" loading={cloudBusy === 'stop'} disabled={Boolean(cloudBusy)}
+                onClick={() => void cloudAction('stop')}>
+                关闭
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       <Select label="模型"
         options={[...models.map((m) => ({ value: m.name, label: m.name })), { value: EXTERNAL_AGENT, label: '外部 agent(MCP)' }]}
         value={model} onValueChange={pickModel} />
@@ -431,7 +562,9 @@ function StartForm({ onChange }: { onChange: () => void }) {
         )}
       </div>
       <Checkbox label="继续上一局" checked={resume} onCheckedChange={(v) => pickResume(v === true)} />
-      <Checkbox label="录像" checked={record} onCheckedChange={(v) => pickRecord(v === true)} />
+      {client !== 'cloud' && (
+        <Checkbox label="录像" checked={record} onCheckedChange={(v) => pickRecord(v === true)} />
+      )}
       {saveError && <Alert tone="danger" title="选项没有保存">{saveError}</Alert>}
       {error && <Alert tone="danger" title="没有开始">{error}</Alert>}
       <Button className={styles.startButton} onClick={start} loading={busy} disabled={!model}>开始对局</Button>
@@ -517,13 +650,20 @@ export default function PlayPage() {
   const [status, setStatus] = useState<PlayStatus | null>(null);
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [liveAvailable, setLiveAvailable] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+  const [selectedClient, setSelectedClient] = useState<ClientKind>('local');
   const wasRunning = useRef(false);
+
+  const refreshCloud = useCallback(() => {
+    api<CloudStatus>('/api/cloud/status').then(setCloudStatus).catch(() => {});
+  }, []);
 
   const refresh = useCallback(() => {
     api<PlayStatus>('/api/play').then(setStatus).catch(() => {});
     api<RunSummary[]>('/api/runs').then(setRuns).catch(() => setRuns([]));
     api<{ available: boolean }>('/api/live').then((r) => setLiveAvailable(r.available)).catch(() => setLiveAvailable(false));
-  }, []);
+    refreshCloud();
+  }, [refreshCloud]);
 
   useEffect(() => {
     refresh();
@@ -545,7 +685,9 @@ export default function PlayPage() {
   const current = runs?.find((r) => r.live) ?? null;
   const last = runs?.find((r) => !r.live) ?? null;
   const running = status?.running ?? false;
-  const canStart = Boolean(status?.available) && !running;
+  const localAvailable = Boolean(status?.available);
+  const cloudAvailable = Boolean(status?.cloud_available || cloudStatus?.available);
+  const canStart = (localAvailable || cloudAvailable) && !running;
 
   return (
     <div className={`${page.page} ${page.wide} ${page.fill}`}>
@@ -561,13 +703,15 @@ export default function PlayPage() {
         <Skeleton className={styles.skeleton} />
       ) : current ? (
         <div className={styles.frame}>
-          <RunViewer key={current.id} run={current} liveAvailable={liveAvailable} />
+          <RunViewer key={current.id} run={current} liveAvailable={liveAvailable && status?.client !== 'cloud'} />
         </div>
       ) : (
         <div className={styles.frame}>
           <div className={styles.idle}>
             <section className={styles.idleStage} aria-label="游戏画面">
-              {liveAvailable ? (
+              {selectedClient === 'cloud' ? (
+                <CloudLiveView cloud={cloudStatus} />
+              ) : liveAvailable ? (
                 <LiveView />
               ) : (
                 <figure className={styles.shot}>
@@ -577,7 +721,16 @@ export default function PlayPage() {
             </section>
             {(canStart || last) && (
               <aside className={styles.side}>
-                {canStart && <StartForm onChange={refresh} />}
+                {canStart && (
+                  <StartForm
+                    localAvailable={localAvailable}
+                    cloudAvailable={cloudAvailable}
+                    cloudStatus={cloudStatus}
+                    onClientChange={setSelectedClient}
+                    onCloudChange={refreshCloud}
+                    onChange={refresh}
+                  />
+                )}
                 {last && <LastRun run={last} error={status?.run_id === last.id ? status.error : null} />}
               </aside>
             )}

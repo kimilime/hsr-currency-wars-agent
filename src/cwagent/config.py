@@ -200,6 +200,15 @@ class OverlaySettings(BaseModel):
     battle_compact: bool = True                              # 战斗中只留状态行
 
 
+class CloudSettings(BaseModel):
+    """云·星穹铁道(无头浏览器 + CDP)后台运行配置。"""
+
+    browser: Literal["auto", "chrome", "edge"] = "auto"
+    port: int = Field(default=19222, ge=1024, le=65535)
+    headless: bool = True
+    url: str = "https://sr.mihoyo.com/cloud"
+
+
 class AppConfig(BaseModel):
     providers: list[ProviderConfig] = Field(default_factory=list)
     models: list[ModelProfile] = Field(default_factory=list)
@@ -210,6 +219,7 @@ class AppConfig(BaseModel):
     knowledge: KnowledgeSettings = Field(default_factory=KnowledgeSettings)
     stream: StreamSettings = Field(default_factory=StreamSettings)
     overlay: OverlaySettings = Field(default_factory=OverlaySettings)
+    cloud: CloudSettings = Field(default_factory=CloudSettings)
 
     def provider(self, name: str) -> ProviderConfig | None:
         return next((p for p in self.providers if p.name == name), None)

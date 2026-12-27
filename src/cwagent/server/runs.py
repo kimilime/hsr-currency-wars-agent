@@ -229,7 +229,7 @@ class PlayController:
         self._stop = StopPlan()
         self._state: dict[str, Any] = {"run_id": None, "profile": None, "difficulty": None, "round": 0,
                                        "rounds": 0, "result": None, "outcome": None, "final": None, "error": None,
-                                       "log": []}
+                                       "client": "local", "log": []}
 
     def _log(self, message: str) -> None:
         with self._lock:
@@ -283,10 +283,38 @@ class PlayController:
         runner = self._runner
         return runner.lookup(what, query) if runner is not None else None
 
+    def _cloud_available(self) -> bool:
+        try:
+            from ..device.cloud import _browser_candidates
+
+            cfg = self.store.load()
+            browser = cfg.cloud.browser if hasattr(cfg, "cloud") else "auto"
+            return bool(_browser_candidates(browser))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def make_device(self, client: str = "local", *, auto_enter: bool = True) -> Any:
+        if client == "cloud":
+            from ..device.cloud import CloudDevice
+
+            cfg = self.store.load().cloud
+            return CloudDevice(
+                browser=cfg.browser,
+                port=cfg.port,
+                headless=cfg.headless,
+                url=cfg.url,
+                auto_enter=auto_enter,
+                log=self._log,
+            )
+        if self.device_factory is None:
+            raise RuntimeError("只能在装有游戏的 Windows 上开始对局")
+        return self.device_factory()
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             state = {**self._state, "log": list(self._state["log"])}
-        return {"available": self.device_factory is not None, "running": self.running, "hotkey": self._hotkey,
+        return {"available": self.device_factory is not None, "cloud_available": self._cloud_available(),
+                "running": self.running, "hotkey": self._hotkey,
                 "stopping": self.running and self._stop.is_set(),
                 # 预约的停止时机(prepare / battle / plane,没有为 None)和给人看的一句
                 "stop_mode": self._stop.mode if self.running and not self._stop.is_set() else None,
@@ -296,14 +324,17 @@ class PlayController:
 
     def start(self, *, model: str | None = None, effort: str | None = None, difficulty: str | None = None,
               max_steps: int = 700, rounds: int = 1, guide: str | None = None, record: bool = False,
-              resume: bool | None = None) -> dict[str, Any]:
+              resume: bool | None = None, client: str = "local") -> dict[str, Any]:
         """连续打 rounds 局(每局一个记录目录),中途可以停止。record 时每局各录一个 video.mp4。
-        resume 是有未完成的对局时继续还是放弃并结算后开新局,不给用设置里的。"""
+        resume 是有未完成的对局时继续还是放弃并结算后开新局,不给用设置里的。
+        client 为 local(本地客户端)或 cloud(云·星穹铁道后台 CDP)。"""
         from ..orchestrator.difficulty import HIGHEST, parse_target
         from ..orchestrator.loop import RunOptions
         from ..orchestrator.session import build_runner, find_guide, run_session
 
-        if self.device_factory is None:
+        if client not in ("local", "cloud"):
+            raise RuntimeError(f"不支持的客户端类型:{client}")
+        if client == "local" and self.device_factory is None:
             raise RuntimeError("只能在装有游戏的 Windows 上开始对局")
         if self.running:
             raise RuntimeError("已有对局在运行")
@@ -323,7 +354,7 @@ class PlayController:
             find_guide(guide)   # 攻略找不到时在这里就报错
         lease = play_lock.acquire()   # 命令行或另一份 cwagent 正在操作游戏时在这里就报错
         try:
-            device = self.device_factory()
+            device = self.make_device(client)
         except BaseException:
             lease.release()
             raise
@@ -338,7 +369,7 @@ class PlayController:
             device.stop = stop   # 快捷键 / 停止按钮在下一个键鼠操作前就生效
         with self._lock:
             self._state.update(run_id=None, profile=None, difficulty=cfg.agent.difficulty, round=0, rounds=rounds,
-                               result=None, outcome=None, final=None, error=None, log=[])
+                               result=None, outcome=None, final=None, error=None, client=client, log=[])
 
         def work() -> None:
             try:
@@ -376,7 +407,13 @@ class PlayController:
                                 BRIDGE.end(result)
 
                     try:
-                        result = run_session(runner, opts, record=record, log=self._log, on_result=announce)
+                        use_record = record
+                        if client == "cloud" and record:
+                            self._log("云游戏后台模式暂不支持窗口录像,已跳过")
+                            use_record = False
+                        if client == "cloud":
+                            runner.trace.meta(client="cloud")
+                        result = run_session(runner, opts, record=use_record, log=self._log, on_result=announce)
                     finally:
                         self._runner = None
                     outcome, final, runner = runner.outcome, runner.final, None

@@ -223,7 +223,8 @@ class Tools:
             except ConfigError:
                 guide = None   # 重新同步后没有这篇了:网页上这时也显示「不指定」,不因此开不了局
         resume = saved.get("resume") if isinstance(saved.get("resume"), bool) else None   # 没改过:跟着设置走
-        return {"record": saved.get("record") is True, "guide": guide or None, "resume": resume}
+        client = saved.get("client") if saved.get("client") in ("local", "cloud") else "local"
+        return {"record": saved.get("record") is True, "guide": guide or None, "resume": resume, "client": client}
 
     def _idle(self) -> str:
         st = self.player.status()
@@ -375,11 +376,16 @@ class Tools:
 
         if self.player.running:
             raise ToolError("对局正在运行,请调用 snapshot 查看最近的局面")
-        if self.player.device_factory is None:
+        saved = self.prefs.get() if self.prefs is not None else {}
+        client = saved.get("client") if saved.get("client") in ("local", "cloud") else "local"
+        make_device = getattr(self.player, "make_device", None)
+        if make_device is None and self.player.device_factory is None:
+            raise ToolError("只能在装有游戏的 Windows 上截图")
+        if client == "local" and self.player.device_factory is None:
             raise ToolError("只能在装有游戏的 Windows 上截图")
 
         def grab():
-            device = self.player.device_factory()
+            device = make_device(client, auto_enter=False) if make_device is not None else self.player.device_factory()
             try:
                 frame = device.grab()
                 boxes = Ocr()(frame.image)

@@ -34,6 +34,8 @@ web_app = typer.Typer(help="网页界面", no_args_is_help=True)
 app.add_typer(web_app, name="web")
 runs_app = typer.Typer(help="对局记录(runs/ 目录)", no_args_is_help=True)
 app.add_typer(runs_app, name="runs")
+cloud_app = typer.Typer(help="云·星穹铁道(无头浏览器 + CDP)", no_args_is_help=True)
+app.add_typer(cloud_app, name="cloud")
 
 
 def _fail(message: str) -> None:
@@ -874,6 +876,60 @@ def runs_report(
     typer.echo(report.render(target))
 
 
+@cloud_app.command("login")
+def cloud_login_cmd() -> None:
+    """打开可见浏览器窗口登录云·星穹铁道(登录态保存在 data/cloud_profile)。"""
+    from .device.cloud import CLOUD
+
+    cfg = ConfigStore().load().cloud
+    try:
+        st = CLOUD.launch(headless=False, browser=cfg.browser, port=cfg.port, url=cfg.url)
+    except Exception as e:  # noqa: BLE001
+        _fail(f"打开云游戏登录窗口失败:{e}")
+    typer.echo(f"已打开云游戏登录窗口(端口 {st['port']},状态 {st['state']});登录完成后关闭窗口或直接运行 `cwagent cloud start`。")
+
+
+@cloud_app.command("start")
+def cloud_start_cmd(
+    headed: Annotated[bool, typer.Option("--headed", help="显示浏览器窗口(调试用)")] = False,
+) -> None:
+    """以无头后台模式启动云·星穹铁道并进入游戏。"""
+    from .device.cloud import CLOUD
+
+    cfg = ConfigStore().load().cloud
+    try:
+        st = CLOUD.ensure_game_ready(
+            headless=not headed and cfg.headless,
+            browser=cfg.browser,
+            port=cfg.port,
+            url=cfg.url,
+            auto_enter=True,
+            log=typer.echo,
+        )
+    except Exception as e:  # noqa: BLE001
+        _fail(f"启动云游戏失败:{e}")
+    typer.echo(f"云游戏已就绪: {json.dumps(st, ensure_ascii=False)}")
+
+
+@cloud_app.command("status")
+def cloud_status_cmd() -> None:
+    """查看云·星穹铁道浏览器状态。"""
+    from .device.cloud import CLOUD
+
+    cfg = ConfigStore().load().cloud
+    typer.echo(json.dumps(CLOUD.status(port=cfg.port, browser=cfg.browser), ensure_ascii=False, indent=2))
+
+
+@cloud_app.command("stop")
+def cloud_stop_cmd() -> None:
+    """关闭后台云·星穹铁道浏览器。"""
+    from .device.cloud import CLOUD
+
+    cfg = ConfigStore().load().cloud
+    CLOUD.stop(port=cfg.port)
+    typer.echo("已关闭云游戏浏览器。")
+
+
 @app.command("play")
 def play_cmd(
     model: Annotated[str | None, typer.Option(help="模型档案名,默认用备战环节的设置")] = None,
@@ -884,27 +940,45 @@ def play_cmd(
     record: Annotated[bool, typer.Option("--record", help="整局录像(画面和游戏声音),存成对局目录里的 video.mp4")] = False,
     resume: Annotated[bool | None, typer.Option(
         "--resume/--new", help="有未完成的对局时继续它(--resume)或放弃并结算后开新局(--new),默认用设置里的")] = None,
+    client: Annotated[str, typer.Option(help="客户端:local(本地 Windows 客户端)或 cloud(云·星穹铁道后台 CDP)")] = "local",
 ) -> None:
-    """在本机直接操作游戏,自动打一局(需在 Windows 上以管理员身份运行,游戏处于货币战争界面)。"""
+    """在本机或云·星穹铁道自动打一局。"""
     import sys
-
-    if sys.platform != "win32":
-        _fail("play 只能在 Windows 上运行")
-    if effort is not None and effort not in EFFORTS:
-        _fail(f"思考强度只能是 {' / '.join(EFFORTS)}")
-    from .device.windows import WindowsDevice
-    from .orchestrator.session import play
-
     import threading
 
-    from .capture import windows as win
+    if client not in ("local", "cloud"):
+        _fail("client 只能是 local 或 cloud")
+    if client == "local" and sys.platform != "win32":
+        _fail("本地客户端只能在 Windows 上运行;可加 --client cloud 使用云·星穹铁道")
+    if effort is not None and effort not in EFFORTS:
+        _fail(f"思考强度只能是 {' / '.join(EFFORTS)}")
+    from .orchestrator.session import play
 
-    device = WindowsDevice()
-    device.stop = threading.Event()
-    hotkey = win.register_hotkey(["ctrl+alt+f10", "ctrl+alt+f9", "ctrl+shift+f10"], device.stop.set)
-    typer.echo(f"停止:{hotkey.title() if hotkey else '快捷键注册失败,'}" + ("" if hotkey else "把鼠标甩到屏幕角落急停"))
+    cfg = ConfigStore().load()
+    if client == "cloud":
+        from .device.cloud import CloudDevice
+
+        device = CloudDevice(
+            browser=cfg.cloud.browser,
+            port=cfg.cloud.port,
+            headless=cfg.cloud.headless,
+            url=cfg.cloud.url,
+            log=lambda m: typer.echo(time.strftime("[%H:%M:%S] ") + m),
+        )
+        device.stop = threading.Event()
+        if record:
+            typer.echo("云游戏后台模式暂不支持窗口录像,已跳过")
+            record = False
+    else:
+        from .capture import windows as win
+        from .device.windows import WindowsDevice
+
+        device = WindowsDevice()
+        device.stop = threading.Event()
+        hotkey = win.register_hotkey(["ctrl+alt+f10", "ctrl+alt+f9", "ctrl+shift+f10"], device.stop.set)
+        typer.echo(f"停止:{hotkey.title() if hotkey else '快捷键注册失败,'}" + ("" if hotkey else "把鼠标甩到屏幕角落急停"))
     try:
-        play(ConfigStore().load(), device, model=model, effort=effort, max_steps=max_steps, guide=guide, record=record,
+        play(cfg, device, model=model, effort=effort, max_steps=max_steps, guide=guide, record=record,
              stop=device.stop, resume=resume, log=lambda m: typer.echo(time.strftime("[%H:%M:%S] ") + m))
     finally:
         device.close()
